@@ -159,7 +159,9 @@ $PubKey = Get-Content $PubPath -Raw
 Log "Installing public key to remote host..."
 
 # Include legacy RSA host key support for older servers (additive — does not downgrade modern servers)
-$SshOpts = @("-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa")
+# UpdateHostKeys=no: Windows OpenSSH 9.x intermittently hangs during the host key update
+# exchange with older sshd (e.g. Ubuntu 18.04 OpenSSH 7.6), leaving both sides idle forever
+$SshOpts = @("-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa", "-o", "UpdateHostKeys=no")
 
 $RemoteCmd = @"
 AUTH_DIR=`$( [ -d /etc/dropbear ] && echo /etc/dropbear || echo ~/.ssh ) && mkdir -p `$AUTH_DIR && chmod 700 `$AUTH_DIR && ( grep -qxF '$($PubKey.Trim())' `$AUTH_DIR/authorized_keys 2>/dev/null || echo '$($PubKey.Trim())' >> `$AUTH_DIR/authorized_keys ) && chmod 600 `$AUTH_DIR/authorized_keys

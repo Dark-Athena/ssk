@@ -557,11 +557,13 @@ fi
 log "Target: ${USER_NAME}@${HOST_ADDR}:${PORT}"
 
 # Detect SSH service and host key requirements from banner (occurs before authentication)
-SSH_OPTS=()
-_ssh_banner=$(ssh -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
+# UpdateHostKeys=no avoids an intermittent hang during the host key update exchange
+# with older sshd (e.g. Ubuntu 18.04 OpenSSH 7.6)
+SSH_OPTS=(-o UpdateHostKeys=no)
+_ssh_banner=$(ssh -o UpdateHostKeys=no -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
 
 if echo "$_ssh_banner" | grep -q "no matching host key type"; then
-  SSH_OPTS=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa)
+  SSH_OPTS+=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa)
   _ssh_banner=$(ssh -v ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" 2>&1 || true)
 fi
 
