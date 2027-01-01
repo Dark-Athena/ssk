@@ -253,8 +253,15 @@ do_rename_by_id() {
 
 do_add() {
   local target="$1"
+  # Trim surrounding whitespace; reject internal whitespace (malformed target)
+  target="${target#"${target%%[![:space:]]*}"}"
+  target="${target%"${target##*[![:space:]]}"}"
   if [[ -z "$target" ]]; then
     log_err "Usage: /add user@host:port"
+    return 1
+  fi
+  if [[ "$target" =~ [[:space:]] ]]; then
+    log_err "Invalid target format: $target"
     return 1
   fi
 
@@ -416,7 +423,18 @@ _PORT_EXPLICIT=false
 parse_target() {
   local t="$1"
 
+  # Trim surrounding whitespace; whitespace inside the target means a malformed
+  # input (e.g. a mistyped subcommand) -- never connect or save it
+  t="${t#"${t%%[![:space:]]*}"}"
+  t="${t%"${t##*[![:space:]]}"}"
+
   [[ -z "$t" ]] && return 0
+
+  if [[ "$t" =~ [[:space:]] ]]; then
+    log_err "Invalid target format: $t"
+    log_err "Use: user@host:port | user@host | host:port | host"
+    exit 1
+  fi
 
   # user@host:port
   if [[ "$t" =~ ^([^@]+)@([^:]+):([0-9]+)$ ]]; then

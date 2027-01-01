@@ -78,7 +78,7 @@ exit /b 0
     set "PORT="
     set "IDX=0"
 
-    for /f "usebackq tokens=1,2,* delims= " %%a in ("%CONFIG%") do (
+    for /f "usebackq tokens=1,* delims= " %%a in ("%CONFIG%") do (
         if /i "%%a"=="Host" (
             if defined HOST_NAME call :print_entry
             set "HOST_NAME=%%b"
@@ -119,7 +119,7 @@ exit /b 0
     set "HOST_NAME="
     set "IDX=0"
 
-    for /f "usebackq tokens=1,2,* delims= " %%a in ("%CONFIG%") do (
+    for /f "usebackq tokens=1,* delims= " %%a in ("%CONFIG%") do (
         if /i "%%a"=="Host" (
             if defined HOST_NAME (
                 set /a IDX+=1
@@ -159,7 +159,7 @@ exit /b 0
     )
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-        "$f='%CONFIG%'; $c=Get-Content $f -Raw; $esc=[regex]::Escape('%OLD_ALIAS%'); $old='(?m)^Host\s+'+$esc+'\s*$'; $new='Host %NEW_ALIAS%'; if($c -match $old){ $c=[regex]::Replace($c,$old,$new); Set-Content $f $c -NoNewline; Write-Host 'Renamed: %OLD_ALIAS% -> %NEW_ALIAS%' } else { Write-Host 'Host alias not found: %OLD_ALIAS%'; exit 1 }"
+        "$f='%CONFIG%'; $o=$env:OLD_ALIAS; $n=$env:NEW_ALIAS; $c=Get-Content $f -Raw; $old='(?m)^Host\s+'+[regex]::Escape($o)+'\s*$'; if($c -match $old){ $c=[regex]::Replace($c,$old,('Host '+$n).Replace('$','$$')); Set-Content $f $c -NoNewline; Write-Host ('Renamed: '+$o+' -> '+$n) } else { Write-Host ('Host alias not found: '+$o); exit 1 }"
 
     exit /b %errorlevel%
 
@@ -296,7 +296,7 @@ exit /b 0
     set "IDX=0"
     set "TARGET_ALIAS="
 
-    for /f "usebackq tokens=1,2,* delims= " %%a in ("%CONFIG%") do (
+    for /f "usebackq tokens=1,* delims= " %%a in ("%CONFIG%") do (
         if /i "%%a"=="Host" (
             if defined HOST_NAME (
                 set /a IDX+=1
@@ -320,7 +320,7 @@ exit /b 0
     )
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-        "$f='%CONFIG%'; $c=Get-Content $f; $out=@(); $skip=$false; foreach($l in $c){ if($l -match '^\s*Host\s+'+$([regex]::Escape('%TARGET_ALIAS%'))+'\s*$'){ $skip=$true; continue } if($skip -and $l -match '^\s+'){ continue } if($skip){ $skip=$false }; if(-not $skip){ $out += $l } }; Set-Content $f ($out -join \"`n\") -NoNewline; Write-Host 'Deleted: %TARGET_ALIAS%'"
+        "$f='%CONFIG%'; $a=$env:TARGET_ALIAS; $c=Get-Content $f; $out=@(); $skip=$false; $found=$false; $pat='^\s*Host\s+'+[regex]::Escape($a)+'\s*$'; foreach($l in $c){ if($l -match $pat){ $skip=$true; $found=$true; continue } if($skip -and $l -match '^\s+'){ continue } if($skip){ $skip=$false }; $out += $l }; if(-not $found){ Write-Host ('Host alias not found: '+$a); exit 1 }; Set-Content $f ($out -join \"`n\") -NoNewline; Write-Host ('Deleted: '+$a)"
 
     exit /b %errorlevel%
 
@@ -338,7 +338,7 @@ exit /b 0
     if errorlevel 1 exit /b 1
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-        "$f='%CONFIG%'; $c=Get-Content $f -Raw; $esc=[regex]::Escape('!TARGET_ALIAS!'); $old='(?m)^Host\s+'+$esc+'\s*$'; $new='Host !RN_NEW!'; if($c -match $old){ $c=[regex]::Replace($c,$old,$new); Set-Content $f $c -NoNewline; Write-Host 'Renamed: !TARGET_ALIAS! -> !RN_NEW!' } else { Write-Host 'Host alias not found: !TARGET_ALIAS!'; exit 1 }"
+        "$f='%CONFIG%'; $o=$env:TARGET_ALIAS; $n=$env:RN_NEW; $c=Get-Content $f -Raw; $old='(?m)^Host\s+'+[regex]::Escape($o)+'\s*$'; if($c -match $old){ $c=[regex]::Replace($c,$old,('Host '+$n).Replace('$','$$')); Set-Content $f $c -NoNewline; Write-Host ('Renamed: '+$o+' -> '+$n) } else { Write-Host ('Host alias not found: '+$o); exit 1 }"
 
     exit /b %errorlevel%
 
@@ -358,7 +358,7 @@ exit /b 0
     if errorlevel 1 exit /b 1
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-        "$f='%CONFIG%'; $c=Get-Content $f -Raw; $esc=[regex]::Escape('!TARGET_ALIAS!'); $old='(?m)^Host\s+'+$esc+'\s*$'; $new='Host %RN_NEW%'; if($c -match $old){ $c=[regex]::Replace($c,$old,$new); Set-Content $f $c -NoNewline; Write-Host 'Renamed: !TARGET_ALIAS! -> %RN_NEW%' } else { Write-Host 'Host alias not found: !TARGET_ALIAS!'; exit 1 }"
+        "$f='%CONFIG%'; $o=$env:TARGET_ALIAS; $n=$env:RN_NEW; $c=Get-Content $f -Raw; $old='(?m)^Host\s+'+[regex]::Escape($o)+'\s*$'; if($c -match $old){ $c=[regex]::Replace($c,$old,('Host '+$n).Replace('$','$$')); Set-Content $f $c -NoNewline; Write-Host ('Renamed: '+$o+' -> '+$n) } else { Write-Host ('Host alias not found: '+$o); exit 1 }"
 
     exit /b %errorlevel%
 
@@ -370,7 +370,8 @@ exit /b 0
     )
 
     powershell.exe -NoProfile -ExecutionPolicy Bypass -Command ^
-        "$t='%ADD_TARGET%'; $u='root'; $h=$t; $p='22';" ^
+        "$t=('%ADD_TARGET%').Trim(); if($t -match '\s'){ Write-Host ('Invalid target format: ' + $t); exit 1 };" ^
+        "$u='root'; $h=$t; $p='22';" ^
         "if($t -match '^([^@]+)@([^:]+):(\d+)$'){$u=$Matches[1];$h=$Matches[2];$p=$Matches[3]}" ^
         "elseif($t -match '^([^@]+)@([^:]+)$'){$u=$Matches[1];$h=$Matches[2]}" ^
         "elseif($t -match '^([^:]+):(\d+)$'){$h=$Matches[1];$p=$Matches[2]};" ^
@@ -408,7 +409,7 @@ exit /b 0
     set "PORT="
     set "IDX=0"
 
-    for /f "usebackq tokens=1,2,* delims= " %%a in ("%CONFIG%") do (
+    for /f "usebackq tokens=1,* delims= " %%a in ("%CONFIG%") do (
         if /i "%%a"=="Host" (
             if defined HOST_NAME call :print_entry_filtered
             set "HOST_NAME=%%b"

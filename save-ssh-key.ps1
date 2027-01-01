@@ -27,6 +27,13 @@ $PortExplicit = $false
 
 # Parse user@host:port / user@host / host:port / host
 if ($Target -ne "") {
+    # Whitespace inside the target means a malformed input (e.g. a mistyped subcommand); never save it as a host
+    $Target = $Target.Trim()
+    if ($Target -match '\s') {
+        Write-Error "Invalid target format: $Target"
+        Write-Host "Use: user@host:port | user@host | host:port | host (no spaces)"
+        exit 1
+    }
     if ($Target -match '^([^@]+)@([^:]+):(\d+)$') {
         $User     = $Matches[1]
         $HostAddr = $Matches[2]
