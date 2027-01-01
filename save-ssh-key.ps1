@@ -158,7 +158,7 @@ if (-not (Test-Path $KeyPath) -or -not (Test-Path $PubPath)) {
 # Include legacy RSA host key support for older servers (additive — does not downgrade modern servers)
 # UpdateHostKeys=no: Windows OpenSSH 9.x intermittently hangs during the host key update
 # exchange with older sshd (e.g. Ubuntu 18.04 OpenSSH 7.6), leaving both sides idle forever
-$SshOpts = @("-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "UpdateHostKeys=no")
+$SshOpts = @("-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedAlgorithms=+ssh-rsa", "-o", "UpdateHostKeys=no", "-o", "StrictHostKeyChecking=accept-new")
 
 function Ensure-RsaKey {
     if (-not (Test-Path $RsaKeyPath) -or -not (Test-Path $RsaPubPath)) {
@@ -167,12 +167,28 @@ function Ensure-RsaKey {
     }
 }
 
+# Remove a stale known_hosts entry when the server's host key has changed.
+# Returns $true if a stale entry was removed (callers should retry the probe).
+function Repair-StaleHostKey {
+    param([string]$Text)
+    if ($Text -notmatch 'REMOTE HOST IDENTIFICATION HAS CHANGED' -and $Text -notmatch 'Host key for .* has changed') {
+        return $false
+    }
+    $HostKeyName = if ($Port -eq "22") { $HostAddr } else { "[$HostAddr]:$Port" }
+    Log "Host key changed for $HostKeyName; removing stale known_hosts entry"
+    & ssh-keygen -R $HostKeyName 2>$null | Out-Null
+    return $true
+}
+
 # Probe whether the given private key can authenticate non-interactively.
 # Returns @{ Ok = <bool>; Text = <verbose ssh output> }
 function Test-KeyAuth {
     param([string]$KeyFile)
     $probeArgs = @("-v", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "IdentitiesOnly=yes", "-i", $KeyFile) + $SshOpts + @("-p", $Port, "${User}@${HostAddr}", "exit 0")
     $text = (& ssh @probeArgs 2>&1 | Out-String)
+    if (Repair-StaleHostKey $text) {
+        $text = (& ssh @probeArgs 2>&1 | Out-String)
+    }
     return @{ Ok = ($LASTEXITCODE -eq 0); Text = $text }
 }
 

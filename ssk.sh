@@ -561,12 +561,32 @@ log "Target: ${USER_NAME}@${HOST_ADDR}:${PORT}"
 # Detect SSH service and host key requirements from banner (occurs before authentication)
 # UpdateHostKeys=no avoids an intermittent hang during the host key update exchange
 # with older sshd (e.g. Ubuntu 18.04 OpenSSH 7.6)
-SSH_OPTS=(-o UpdateHostKeys=no)
-_ssh_banner=$(ssh -o UpdateHostKeys=no -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
+SSH_OPTS=(-o UpdateHostKeys=no -o StrictHostKeyChecking=accept-new)
+_host_key_name="$HOST_ADDR"
+[[ "$PORT" != "22" ]] && _host_key_name="[$HOST_ADDR]:$PORT"
+
+# Remove a stale known_hosts entry when the server's host key has changed.
+# Returns 0 if a stale entry was removed (callers should retry the probe).
+repair_stale_host_key() {
+  if echo "$1" | grep -qE "REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .* has changed"; then
+    log "Host key changed for ${_host_key_name}; removing stale known_hosts entry"
+    ssh-keygen -R "$_host_key_name" >/dev/null 2>&1 || true
+    return 0
+  fi
+  return 1
+}
+
+_ssh_banner=$(ssh -o UpdateHostKeys=no -o StrictHostKeyChecking=accept-new -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
+if repair_stale_host_key "$_ssh_banner"; then
+  _ssh_banner=$(ssh -o UpdateHostKeys=no -o StrictHostKeyChecking=accept-new -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
+fi
 
 if echo "$_ssh_banner" | grep -q "no matching host key type"; then
   SSH_OPTS+=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)
   _ssh_banner=$(ssh -v ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" 2>&1 || true)
+  if repair_stale_host_key "$_ssh_banner"; then
+    _ssh_banner=$(ssh -v ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" 2>&1 || true)
+  fi
 fi
 
 ensure_rsa_key() {
