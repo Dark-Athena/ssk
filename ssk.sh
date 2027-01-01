@@ -543,6 +543,8 @@ fi
 SSH_DIR="$HOME/.ssh"
 KEY_PATH="$SSH_DIR/id_ed25519"
 PUB_PATH="$KEY_PATH.pub"
+RSA_KEY_PATH="$SSH_DIR/id_rsa"
+RSA_PUB_PATH="$RSA_KEY_PATH.pub"
 
 mkdir -p "$SSH_DIR"
 chmod 700 "$SSH_DIR"
@@ -563,16 +565,170 @@ SSH_OPTS=(-o UpdateHostKeys=no)
 _ssh_banner=$(ssh -o UpdateHostKeys=no -v -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" </dev/null 2>&1 || true)
 
 if echo "$_ssh_banner" | grep -q "no matching host key type"; then
-  SSH_OPTS+=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedKeyTypes=+ssh-rsa)
+  SSH_OPTS+=(-o HostKeyAlgorithms=+ssh-rsa -o PubkeyAcceptedAlgorithms=+ssh-rsa)
   _ssh_banner=$(ssh -v ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ConnectTimeout=5 -p "$PORT" "${USER_NAME}@${HOST_ADDR}" 2>&1 || true)
 fi
 
-if echo "$_ssh_banner" | grep -qi "dropbear"; then
-  _pub_key=$(cat "$PUB_PATH")
-  ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -p "$PORT" "${USER_NAME}@${HOST_ADDR}" \
-    "AUTH_DIR=\$([ -d /etc/dropbear ] && echo /etc/dropbear || echo ~/.ssh) && mkdir -p \"\$AUTH_DIR\" && chmod 700 \"\$AUTH_DIR\" && (grep -qxF '$_pub_key' \"\$AUTH_DIR/authorized_keys\" 2>/dev/null || echo '$_pub_key' >> \"\$AUTH_DIR/authorized_keys\") && chmod 600 \"\$AUTH_DIR/authorized_keys\"" 2>/dev/null
-else
-  ssh-copy-id ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -i "$PUB_PATH" -p "$PORT" "${USER_NAME}@${HOST_ADDR}" 2>/dev/null
+ensure_rsa_key() {
+  if [[ ! -f "$RSA_KEY_PATH" || ! -f "$RSA_PUB_PATH" ]]; then
+    log "No RSA key found. Generating: $RSA_KEY_PATH"
+    ssh-keygen -t rsa -b 4096 -f "$RSA_KEY_PATH" -N "" 2>/dev/null
+  fi
+}
+
+# Non-interactive check: can this private key authenticate?
+probe_key_auth() {
+  local key_file="$1"
+  ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o BatchMode=yes -o ConnectTimeout=5 -o IdentitiesOnly=yes -i "$key_file" \
+    -p "$PORT" "${USER_NAME}@${HOST_ADDR}" "exit 0" </dev/null >/dev/null 2>&1
+}
+
+# Find IdentityFile configured for this target in ~/.ssh/config
+find_configured_identity() {
+  [[ -f "$CONFIG_FILE" ]] || return 0
+  local alias_short="${USER_NAME}@${HOST_ADDR}"
+  local alias_full="${USER_NAME}@${HOST_ADDR}:${PORT}"
+  local in_block=false matched=false b_hostname="" b_user="" b_port="" b_identity=""
+  local line k effective_port=""
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^[[:space:]]*Host[[:space:]]+(.*) ]]; then
+      if $in_block; then
+        if ! $matched; then
+          effective_port="${b_port:-22}"
+          if [[ "$b_hostname" == "$HOST_ADDR" && "$b_user" == "$USER_NAME" && "$effective_port" == "$PORT" ]]; then
+            matched=true
+          fi
+        fi
+        if $matched && [[ -n "$b_identity" ]]; then
+          printf '%s' "$b_identity"
+          return 0
+        fi
+      fi
+      matched=false
+      for k in ${BASH_REMATCH[1]}; do
+        if [[ "$k" == "$alias_short" || "$k" == "$alias_full" ]]; then
+          matched=true
+        fi
+      done
+      b_hostname=""; b_user=""; b_port=""; b_identity=""
+      in_block=true
+    elif $in_block && [[ "$line" =~ ^[[:space:]]+[^[:space:]] ]]; then
+      if [[ "$line" =~ ^[[:space:]]*HostName[[:space:]]+(.*) ]]; then
+        b_hostname="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^[[:space:]]*User[[:space:]]+(.*) ]]; then
+        b_user="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^[[:space:]]*Port[[:space:]]+(.*) ]]; then
+        b_port="${BASH_REMATCH[1]}"
+      elif [[ "$line" =~ ^[[:space:]]*IdentityFile[[:space:]]+(.*) ]]; then
+        b_identity="${BASH_REMATCH[1]}"
+        b_identity="${b_identity%\"}"
+        b_identity="${b_identity#\"}"
+      fi
+    elif $in_block; then
+      if ! $matched; then
+        effective_port="${b_port:-22}"
+        if [[ "$b_hostname" == "$HOST_ADDR" && "$b_user" == "$USER_NAME" && "$effective_port" == "$PORT" ]]; then
+          matched=true
+        fi
+      fi
+      if $matched && [[ -n "$b_identity" ]]; then
+        printf '%s' "$b_identity"
+        return 0
+      fi
+      in_block=false
+    fi
+  done < "$CONFIG_FILE"
+  if $in_block; then
+    if ! $matched; then
+      effective_port="${b_port:-22}"
+      if [[ "$b_hostname" == "$HOST_ADDR" && "$b_user" == "$USER_NAME" && "$effective_port" == "$PORT" ]]; then
+        matched=true
+      fi
+    fi
+    if $matched && [[ -n "$b_identity" ]]; then
+      printf '%s' "$b_identity"
+      return 0
+    fi
+  fi
+  return 0
+}
+
+install_key() {
+  local priv="$1" pub="$2" pub_key
+  pub_key=$(cat "$pub")
+  if echo "$_ssh_banner" | grep -qi "dropbear"; then
+    # stderr is intentionally not redirected: password / host key prompts and errors stay visible
+    ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o IdentitiesOnly=yes -i "$priv" -p "$PORT" "${USER_NAME}@${HOST_ADDR}" \
+      "AUTH_DIR=\$([ -d /etc/dropbear ] && echo /etc/dropbear || echo ~/.ssh) && mkdir -p \"\$AUTH_DIR\" && chmod 700 \"\$AUTH_DIR\" && (grep -qxF '$pub_key' \"\$AUTH_DIR/authorized_keys\" 2>/dev/null || echo '$pub_key' >> \"\$AUTH_DIR/authorized_keys\") && chmod 600 \"\$AUTH_DIR/authorized_keys\""
+  else
+    ssh-copy-id ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -i "$pub" -p "$PORT" "${USER_NAME}@${HOST_ADDR}"
+  fi
+}
+
+# Key selection: try existing keys first (no install needed if one already works)
+CHOSEN_KEY=""; CHOSEN_PUB=""; CHOSEN_KIND=""
+
+_cfg_identity=$(find_configured_identity || true)
+if [[ -n "$_cfg_identity" ]]; then
+  _cfg_key="${_cfg_identity/#\~/$HOME}"
+  if [[ -f "$_cfg_key" ]] && probe_key_auth "$_cfg_key"; then
+    CHOSEN_KEY="$_cfg_key"; CHOSEN_PUB="${_cfg_key}.pub"; CHOSEN_KIND="custom"
+    log "Using IdentityFile from SSH config: $_cfg_key"
+  fi
+fi
+
+if [[ -z "$CHOSEN_KEY" ]]; then
+  if probe_key_auth "$KEY_PATH"; then
+    CHOSEN_KEY="$KEY_PATH"; CHOSEN_PUB="$PUB_PATH"; CHOSEN_KIND="ed25519"
+    log "Existing key works: ed25519"
+  fi
+fi
+if [[ -z "$CHOSEN_KEY" && -f "$RSA_KEY_PATH" ]]; then
+  if probe_key_auth "$RSA_KEY_PATH"; then
+    CHOSEN_KEY="$RSA_KEY_PATH"; CHOSEN_PUB="$RSA_PUB_PATH"; CHOSEN_KIND="rsa"
+    log "Existing key works: rsa"
+  fi
+fi
+
+if [[ -z "$CHOSEN_KEY" ]]; then
+  # No usable key on the server yet — install one.
+  # Some servers (e.g. old Dropbear < 2017.75) don't support ed25519; prefer RSA for those.
+  _prefer_rsa=false
+  if echo "$_ssh_banner" | grep -qi "dropbear"; then
+    _dropbear_ver=$(echo "$_ssh_banner" | sed -n 's/.*dropbear[_v]*\([0-9]\{4\}\)\.\([0-9][0-9]*\).*/\1 \2/p' | head -n 1)
+    if [[ -n "$_dropbear_ver" ]]; then
+      _dv_year="${_dropbear_ver%% *}"
+      _dv_minor="${_dropbear_ver##* }"
+      if (( _dv_year * 1000 + _dv_minor < 2017075 )); then
+        _prefer_rsa=true
+      fi
+    fi
+  fi
+
+  if $_prefer_rsa; then
+    _order=(rsa ed25519)
+  else
+    _order=(ed25519 rsa)
+  fi
+  for _kind in "${_order[@]}"; do
+    if [[ "$_kind" == "rsa" ]]; then
+      ensure_rsa_key
+      _cand_key="$RSA_KEY_PATH"; _cand_pub="$RSA_PUB_PATH"
+    else
+      _cand_key="$KEY_PATH"; _cand_pub="$PUB_PATH"
+    fi
+    log "Installing public key ($_kind) to remote host..."
+    install_key "$_cand_key" "$_cand_pub" || true
+    if probe_key_auth "$_cand_key"; then
+      CHOSEN_KEY="$_cand_key"; CHOSEN_PUB="$_cand_pub"; CHOSEN_KIND="$_kind"
+      log "Key installed and verified: $_kind"
+      break
+    fi
+  done
+  if [[ -z "$CHOSEN_KEY" ]]; then
+    log_err "Warning: public key installation could not be verified; you may be asked for a password."
+    CHOSEN_KEY="$KEY_PATH"; CHOSEN_PUB="$PUB_PATH"; CHOSEN_KIND="ed25519"
+  fi
 fi
 
 # Save to SSH config
@@ -641,9 +797,13 @@ else
     echo "    HostName $HOST_ADDR"
     echo "    User $USER_NAME"
     echo "    Port $PORT"
+    if [[ "$CHOSEN_KIND" == "rsa" ]]; then
+      echo "    IdentityFile ~/.ssh/id_rsa"
+      echo "    IdentitiesOnly yes"
+    fi
     echo ""
   } >> "$CONFIG_PATH"
   log "Saved to SSH config: Host $_host_alias"
 fi
 
-ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -p "${PORT}" "${USER_NAME}@${HOST_ADDR}"
+ssh ${SSH_OPTS[@]+"${SSH_OPTS[@]}"} -o IdentitiesOnly=yes -i "$CHOSEN_KEY" -p "${PORT}" "${USER_NAME}@${HOST_ADDR}"
